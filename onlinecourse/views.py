@@ -1,90 +1,72 @@
-from django.shortcuts import render, get_object_or_404, redirect
-from django.urls import reverse
-from .models import Course, Lesson, Question, Choice, Submission, Learner, Instructor
+from django.contrib.auth.decorators import login_required
 from django.http import HttpResponseBadRequest
+from django.shortcuts import get_object_or_404, redirect, render
+from django.views.decorators.http import require_POST
+
+from .models import Choice, Course, Enrollment, Submission
 
 
+@login_required
+@require_POST
 def submit(request, course_id):
-    """
-    Handles the POST request when a learner submits answers for a course exam.
-    It creates a Submission instance, attaches the selected Choice objects,
-    and redirects to the result view.
-    """
-    if request.method != "POST":
-        return HttpResponseBadRequest("Only POST requests are allowed.")
-
     course = get_object_or_404(Course, pk=course_id)
+    enrollment = get_object_or_404(Enrollment, user=request.user, course=course)
 
-    # In a real app we would verify the learner is enrolled; here we assume a learner exists.
-    learner = Learner.objects.first()
-    if not learner:
-        return HttpResponseBadRequest("No learner found for submission.")
+    try:
+        choice_ids = {int(value) for value in request.POST.getlist("choice")}
+    except (TypeError, ValueError):
+        return HttpResponseBadRequest("Invalid choice.")
 
-    # Create a new submission record
-    submission = Submission.objects.create(
-        learner=learner,
-        course=course,
-    )
+    choices = Choice.objects.filter(pk__in=choice_ids, question__course=course)
+    if choices.count() != len(choice_ids):
+        return HttpResponseBadRequest("One or more choices do not belong to this course.")
 
-    # Expecting POST data in the form: choice_<question_id> = <choice_id>
-    for key, value in request.POST.items():
-        if key.startswith("choice_"):
-            try:
-                question_id = int(key.split("_")[1])
-                choice_id = int(value)
-                question = Question.objects.get(pk=question_id)
-                choice = Choice.objects.get(pk=choice_id, question=question)
-                submission.choices.add(choice)
-            except (ValueError, Question.DoesNotExist, Choice.DoesNotExist):
-                # Skip malformed entries
-                continue
-
-    submission.save()
-
-    # Redirect to the result page
-    return redirect(
-        reverse(
-            "show_exam_result",
-            kwargs={"course_id": course.id, "submission_id": submission.id},
-        )
-    )
+    submission = Submission.objects.create(enrollment=enrollment)
+    submission.choices.set(choices)
+    return redirect("onlinecourse:show_exam_result", course_id=course.id, submission_id=submission.id)
 
 
+@login_required
 def show_exam_result(request, course_id, submission_id):
-    """
-    Displays the exam result for a given submission.
-    Calculates the score, determines pass/fail, and renders a template.
-    """
     course = get_object_or_404(Course, pk=course_id)
-    submission = get_object_or_404(Submission, pk=submission_id, course=course)
-
-    # Gather all questions for the course (through lessons)
-    questions = Question.objects.filter(lesson__course=course).distinct()
-    total_questions = questions.count()
-
-    # Determine how many selected choices are correct
-    correct_choices = Choice.objects.filter(
-        question__in=questions, is_correct=True, submissions=submission
-    ).distinct()
-    correct_answers = correct_choices.count()
-
-    # Calculate percentage score
-    score_percent = (
-        (correct_answers / total_questions) * 100 if total_questions > 0 else 0
+    submission = get_object_or_404(
+        Submission,
+        pk=submission_id,
+        enrollment__user=request.user,
+        enrollment__course=course,
     )
 
-    # Define passing threshold (e.g., 70%)
-    passing_threshold = 70
-    is_passed = score_percent >= passing_threshold
+    selected_ids = set(submission.choices.values_list("id", flat=True))
+    questions = course.question_set.prefetch_related("choice_set").all()
+    total_points = 0
+    earned_points = 0
+    results = []
 
-    context = {
+    for question in questions:
+        choices = list(question.choice_set.all())
+        question_choice_ids = {choice.id for choice in choices}
+        selected = selected_ids & question_choice_ids
+        correct = {choice.id for choice in choices if choice.is_correct}
+        is_correct = bool(correct) and selected == correct
+        total_points += question.grade
+        if is_correct:
+            earned_points += question.grade
+        results.append({
+            "question": question,
+            "selected_choices": [choice for choice in choices if choice.id in selected],
+            "correct_choices": [choice for choice in choices if choice.id in correct],
+            "is_correct": is_correct,
+        })
+
+    score = (earned_points / total_points * 100) if total_points else 0
+    return render(request, "onlinecourse/exam_result_bootstrap.html", {
         "course": course,
         "submission": submission,
-        "total_questions": total_questions,
-        "correct_answers": correct_answers,
-        "score_percent": round(score_percent, 2),
-        "is_passed": is_passed,
-        "passing_threshold": passing_threshold,
-    }
-
-    return render(request, "onlinecourse/exam_result.html", context)
+        "questions": questions,
+        "results": results,
+        "earned_points": earned_points,
+        "total_points": total_points,
+        "score": score,
+        "grade": score,
+        "passed": total_points > 0 and score >= 70,
+    })
