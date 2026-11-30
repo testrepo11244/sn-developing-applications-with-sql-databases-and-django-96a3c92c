@@ -1,0 +1,60 @@
+{% load static %}
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>{{ course.name }}</title>
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.3.3/dist/css/bootstrap.min.css"
+          rel="stylesheet">
+</head>
+<body class="bg-light">
+    <main class="container py-5">
+        <header class="mb-4">
+            <h1 class="display-5">{{ course.name }}</h1>
+            <p class="lead">{{ course.description }}</p>
+        </header>
+
+        <section aria-labelledby="lessons-heading" class="mb-5">
+            <h2 id="lessons-heading" class="h3">Lessons</h2>
+            {% for lesson in course.lesson_set.all %}
+                <article class="card shadow-sm mb-3">
+                    <div class="card-body">
+                        <h3 class="card-title h5">{{ lesson.title }}</h3>
+                        <div class="card-text">{{ lesson.content|linebreaks }}</div>
+                    </div>
+                </article>
+            {% empty %}
+                <p class="alert alert-info">There are no lessons in this course yet.</p>
+            {% endfor %}
+        </section>
+
+        {% if course.question_set.exists %}
+            <section aria-labelledby="exam-heading">
+                <h2 id="exam-heading" class="h3">Exam</h2>
+                <form action="{% url 'onlinecourse:submit' course.id %}" method="post">
+                    {% csrf_token %}
+                    {% for question in course.question_set.all %}
+                        <fieldset class="card shadow-sm mb-3">
+                            <div class="card-body">
+                                <legend class="h5">{{ question.question_text }}</legend>
+                                {% for choice in question.choice_set.all %}
+                                    <div class="form-check">
+                                        <input class="form-check-input" type="checkbox"
+                                               name="choice" value="{{ choice.id }}"
+                                               id="choice-{{ choice.id }}">
+                                        <label class="form-check-label" for="choice-{{ choice.id }}">
+                                            {{ choice.choice_text }}
+                                        </label>
+                                    </div>
+                                {% endfor %}
+                            </div>
+                        </fieldset>
+                    {% endfor %}
+                    <button type="submit" class="btn btn-primary">Submit exam</button>
+                </form>
+            </section>
+        {% endif %}
+    </main>
+</body>
+</html>
